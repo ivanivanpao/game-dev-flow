@@ -187,7 +187,7 @@ def overview():
         'python': sys.executable,
         'venv': '.venv' in Path(sys.executable).parts,
         'playwright': importlib.util.find_spec('playwright') is not None,
-        'claude': shutil.which('claude') is not None,
+        'gemini': shutil.which('gemini') is not None,
         'node_modules': (ROOT / 'node_modules' / 'three').exists(),
     }}
     try:
@@ -200,6 +200,7 @@ def overview():
     if not out['project']:
         return out                         # 還沒有專案：介面只顯示「新增專案」
     c = O.CFG
+    out['env']['gemini'] = shutil.which(c.get('gemini_bin') or 'gemini') is not None
     uses = c.get('uses_models', [])
     models = []
     for name in model_names():
@@ -265,7 +266,7 @@ def stop_job():
     if not job_running():
         return False
     if os.name == 'nt':
-        # /T：連同它啟動的子程序（claude、node、瀏覽器）一起結束；/F：強制結束
+        # /T：連同它啟動的子程序（gemini、node、瀏覽器）一起結束；/F：強制結束
         subprocess.run(['taskkill', '/T', '/F', '/PID', str(p.pid)], capture_output=True)
     else:
         p.terminate()

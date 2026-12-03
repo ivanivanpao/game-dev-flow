@@ -26,7 +26,7 @@ const RULES = {
   allowedGlobals: ['__game', '__renderBackend'],   // 允許掛在 window／globalThis 上的名稱
 };
 
-const SKIP = new Set(['node_modules', 'dist', 'build', '.git', 'workspace', 'coverage', '.vite', '.claude-tmp']);
+const SKIP = new Set(['node_modules', 'dist', 'build', '.git', 'workspace', 'coverage', '.vite', '.gemini-tmp']);
 const EXTS = ['.js', '.mjs', '.cjs', '.ts', '.mts', '.cts', '.jsx', '.tsx'];
 const MAX_SHOW = 40;                // 最多列幾項（協調器只把輸出最後一段交給開發者）
 

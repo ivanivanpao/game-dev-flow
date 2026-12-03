@@ -24,7 +24,7 @@
 共同設計：agent 之間不直接對話，只透過檔案；先過客觀關卡再給審查者看；審查者「挑錯」；
 視覺審查者在隔離資料夾裡只看得到截圖與清單；停不停由這支程式的規則決定。
 """
-import argparse, datetime, difflib, hashlib, json, os, re, shutil, subprocess, sys, tempfile, time, webbrowser
+import argparse, datetime, difflib, hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time, webbrowser
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent             # 工具本身
@@ -143,7 +143,7 @@ SEVERITIES = ('高', '中', '低')
 SERIOUS = ('高', '中')                                  # 這兩種嚴重度會擋下通過、也會讓模型被退件
 MODEL_NAME_RE = re.compile(r'^[\w\-]+$')               # 模型名稱（資料夾名稱）
 RETRY_MARK = '【協調器：你上一次的輸出格式不對】'      # 審查者格式錯誤時重叫一次，提示詞會加上這段
-SKIP_DIRS = {'.git', 'node_modules', '.venv', 'workspace', '.claude-tmp', '__pycache__', 'dist'}   # 掃描檔案時略過的資料夾
+SKIP_DIRS = {'.git', 'node_modules', '.venv', 'workspace', '.gemini-tmp', '__pycache__', 'dist'}   # 掃描檔案時略過的資料夾
 SRC_EXT = {'.js', '.mjs', '.cjs', '.ts', '.tsx', '.jsx', '.html', '.vue'}                          # 遊戲裡要檢查引用路徑的檔案類型
 # 抓出 import … from '路徑'、export … from '路徑'、import('路徑')、require('路徑')、HTML 的 src="路徑" 裡的路徑（可以跨行）
 IMPORT_RE = re.compile(r"""(?:\bimport\b[^'"`;]*?|\bexport\b[^'"`;]*?\bfrom\s*|\bimport\s*\(\s*|\brequire\s*\(\s*|\bsrc\s*=\s*)['"`]([^'"`]+)['"`]""")
@@ -301,21 +301,46 @@ def new_run_dir(prefix):
             n += 1; run_id = f'{base}-{n}'
 
 
-# ---------- 呼叫 Claude Code（無頭模式）----------
+# ---------- 呼叫 Gemini CLI（無頭模式）----------
 def agent_model(slot):
-    """依角色代號查該用哪個模型：先看 models.<代號>，沒填就用 model，再沒填就是 None（Claude Code 預設）"""
+    """依角色代號查該用哪個模型：先看 models.<代號>，沒填就用 model，再沒填就是 None（Gemini CLI 預設）"""
     return (CFG.get('models') or {}).get(slot) or CFG.get('model')
 
 
-def guard_settings():
-    """產生給 --settings 用的暫存設定檔：開發者每次要用改檔工具之前，先執行 gates/guard.py 檢查能不能改。
-    規則不寫在這裡，由 run_agent 放進環境變數 FLOW_GUARD_RULES，所以每個角色都能共用同一種設定。
-    路徑一律用正斜線；有空白才加引號（hook 指令會經過殼層 (shell)，引號越少越不容易出錯）"""
-    q = lambda p: f'"{Path(p).as_posix()}"' if ' ' in str(p) else Path(p).as_posix()
-    settings = {'hooks': {'PreToolUse': [{
-        'matcher': 'Edit|Write|MultiEdit|NotebookEdit',                       # 會改檔的工具
-        'hooks': [{'type': 'command', 'command': f"{q(sys.executable)} {q(ROOT / 'gates' / 'guard.py')}"}]}]}}
-    fd, path = tempfile.mkstemp(prefix='flow-guard-', suffix='.json')
+def hook_cmd(script):
+    """組出給 Gemini CLI BeforeTool hook 執行的指令字串：
+    Windows 上 Gemini CLI 會用 PowerShell 執行 hook，路徑用單引號並加 & 呼叫運算子（避免路徑有空白時被當成純字串）；
+    其他平台用 bash，改以 shlex.quote 跳脫"""
+    py, sc = str(Path(sys.executable)), str(Path(script))
+    if os.name == 'nt':
+        q = lambda s: "'" + s.replace("'", "''") + "'"
+        return f'& {q(py)} {q(sc)}'
+    return f'{shlex.quote(py)} {shlex.quote(sc)}'
+
+
+def gemini_settings(role, tools=None, guard=None):
+    """產生給 GEMINI_CLI_SYSTEM_SETTINGS_PATH 用的暫存系統設定檔：
+    - tools：限制這個 agent 只能使用清單中的核心工具（tools.core）
+    - guard：掛上 BeforeTool 守門員 hook（gates/guard.py）；開發者攔截寫檔工具，視覺審查者攔截讀檔工具以防越界。
+      實際規則不寫在這裡，由 run_agent 放進環境變數 FLOW_GUARD_RULES
+    - 開發者關閉 folderTrust：避免使用者全域啟用 folderTrust 時，未信任的專案資料夾把 auto_edit 降級成 default"""
+    settings = {}
+    tools_cfg = {}
+    if tools:
+        tools_cfg['core'] = list(tools)
+    if guard:
+        tools_cfg['enableHooks'] = True
+        matcher = 'write_file|replace' if role == 'dev' else 'read_file'
+        settings['hooks'] = {'BeforeTool': [{
+            'matcher': matcher,
+            'hooks': [{'name': 'flow-guard', 'type': 'command', 'command': hook_cmd(ROOT / 'gates' / 'guard.py')}]}]}
+    if tools_cfg:
+        settings['tools'] = tools_cfg
+    if role == 'dev':
+        settings['security'] = {'folderTrust': {'enabled': False}}
+    if not settings:
+        return None
+    fd, path = tempfile.mkstemp(prefix='flow-gemini-', suffix='.json')
     with os.fdopen(fd, 'w', encoding='utf-8') as f:
         json.dump(settings, f, ensure_ascii=False)
     return Path(path)
@@ -324,34 +349,36 @@ def guard_settings():
 def run_agent(role, prompt, cwd, tools, allowed, timeout, dry, slot, guard=None):
     """
     role    : dev / visual / code
-    prompt  : 完整提示詞（用 stdin 傳入，避免命令列長度限制）
-    tools   : --tools 的值，限制這個 agent 能用的工具集合
-    allowed : --allowedTools 的清單，這些工具不需要詢問就能用
+    prompt  : 完整提示詞（用 stdin 傳入，非互動模式會自動讀取 stdin 並輸出結果後結束，也能避免命令列長度限制）
+    tools   : 透過系統設定檔 tools.core 限制這個 agent 能用的核心工具清單（None 表示使用預設工具集）
+    allowed : --allowed-tools 的清單，這些工具不需要詢問就能用（每個項目各傳一次 --allowed-tools）
     slot    : 角色代號（model_dev / model_visual / model_code / game_dev / game_visual / game_code），用來查要用哪個模型
-    guard   : 開發者用。改檔規則 {allow_files, allow_dirs, deny_files, hint}，有給就掛上改檔守門員（gates/guard.py），
-              不准改的檔案在改之前就擋下。它擋不到 Bash 寫檔，所以呼叫端仍要用 Protect 做事後還原
+    guard   : 守門員規則 {allow_files, allow_dirs, deny_files, hint, action}，有給就掛上 BeforeTool 守門員（gates/guard.py）。
+              開發者用來擋下不准改的檔案（擋不到 shell 指令寫檔，所以呼叫端仍要用 Protect 做事後還原）；
+              視覺審查者用來限制 read_file 只能讀隔離資料夾內的檔案
     """
-    log(f'  {slot} 使用模型：' + (agent_model(slot) or 'Claude Code 預設'))
+    log(f'  {slot} 使用模型：' + (agent_model(slot) or 'Gemini CLI 預設'))
     if dry:
         ok_review = '（dry-run）\n```json\n{"verdict": "APPROVED", "defects": []}\n```\n'
         return {'dev': '## 這一輪做了什麼\n- （dry-run：沒有真的呼叫 AI）\n', 'visual': ok_review, 'code': ok_review}[role]
-    exe = shutil.which(CFG['claude_bin'])
+    exe = shutil.which(CFG['gemini_bin'])
     if not exe:
-        sys.exit(f"找不到指令 {CFG['claude_bin']}。請先安裝 Claude Code，或在 flow.config.json 的 claude_bin 填完整路徑。")
-    cmd = [exe, '-p', '--output-format', 'text', '--tools', tools]            # -p：無頭模式，讀 stdin 的提示詞後輸出結果就結束
-    if allowed:
-        cmd += ['--allowedTools'] + allowed                                     # 這些工具免詢問（無頭模式沒人可以按「允許」）
-    cmd += ['--permission-mode', 'acceptEdits' if role == 'dev' else 'dontAsk']  # 審查者 dontAsk：沒在允許清單的一律拒絕
+        sys.exit(f"找不到指令 {CFG['gemini_bin']}。請先安裝 Gemini CLI，或在 flow.config.json 的 gemini_bin 填完整路徑。")
+    cmd = [exe, '--output-format', 'text']                                     # stdin 非 TTY 時自動進入無頭模式，不需帶已棄用的 -p
+    cmd += ['--approval-mode', 'auto_edit' if role == 'dev' else 'default']    # 開發者自動允許改檔；審查者在非互動 default 下僅允許唯讀工具
+    for tool in (allowed or ()):
+        cmd += ['--allowed-tools', tool]                                       # Gemini CLI 的 --allowed-tools 每次只吃一個值，逐項傳入
     if agent_model(slot):
         cmd += ['--model', agent_model(slot)]
-    if CFG.get('max_budget_usd_per_call'):
-        cmd += ['--max-budget-usd', str(CFG['max_budget_usd_per_call'])]        # 單次呼叫的花費上限
-    env, settings = None, None
-    if guard:
-        settings = guard_settings()
-        cmd += ['--settings', str(settings)]                                    # 載入額外設定：掛上改檔守門員
-        env = dict(os.environ, FLOW_GUARD_RULES=json.dumps(                     # 守門員從這個環境變數讀規則
-            {k: [str(p) for p in guard.get(k, [])] for k in ('allow_files', 'allow_dirs', 'deny_files')} | {'hint': guard.get('hint', '')}))
+    env, settings = None, gemini_settings(role, tools, guard)
+    if settings or guard:
+        env = dict(os.environ)
+        if settings:
+            env['GEMINI_CLI_SYSTEM_SETTINGS_PATH'] = str(settings)             # 透過系統層級設定檔套用工具限制與 BeforeTool hook
+        if guard:
+            env['FLOW_GUARD_RULES'] = json.dumps(                              # 守門員從這個環境變數讀規則
+                {k: [str(p) for p in guard.get(k, [])] for k in ('allow_files', 'allow_dirs', 'deny_files')}
+                | {'hint': guard.get('hint', ''), 'action': guard.get('action', '修改')})
     try:
         r = subprocess.run(cmd, input=prompt, cwd=cwd, capture_output=True, text=True, encoding='utf-8',
                            errors='replace', timeout=timeout, env=env)
@@ -456,17 +483,17 @@ def review_text(out):
     return '\n'.join(L + ['', f"VERDICT: {r['verdict']}"])
 
 
-def review_agent(role, prompt, cwd, tools, allowed, dry, slot):
+def review_agent(role, prompt, cwd, tools, allowed, dry, slot, guard=None):
     """呼叫審查者。輸出格式不對（不是逾時或執行失敗）就再叫一次，並告訴它錯在哪；第二次還是不對就照樣回傳（判沒通過）。
     重叫比整輪重來便宜：開發者這一輪的修改不會因為審查者寫錯格式而白費"""
-    out = run_agent(role, prompt, cwd, tools, allowed, CFG['agent_timeout_sec'], dry, slot)
+    out = run_agent(role, prompt, cwd, tools, allowed, CFG['agent_timeout_sec'], dry, slot, guard)
     r = parse_review(out)
     if r['verdict'] not in BAD_REVIEW or agent_failed(role, out):
         return out
     log(f"  審查者輸出格式不對（{r['error']}），重叫一次…")
     retry = (prompt + f"\n\n---\n{RETRY_MARK}\n錯在：{r['error']}\n"
              '請重新完整做一次審查，並且最後一定要照「輸出格式」附上那段 ```json 區塊。')
-    return run_agent(role, retry, cwd, tools, allowed, CFG['agent_timeout_sec'], dry, slot)
+    return run_agent(role, retry, cwd, tools, allowed, CFG['agent_timeout_sec'], dry, slot, guard)
 
 
 def visual_review(role_md, shots_dir, shots, extra_files, checklist, dry, slot, refs=(), note=''):
@@ -491,10 +518,10 @@ def visual_review(role_md, shots_dir, shots, extra_files, checklist, dry, slot, 
         prompt = (agent_md(role_md) + '\n\n---\n你的工作資料夾裡有這些文字檔：' + '、'.join(names) +
                   '\n以及這些截圖：\n' + '\n'.join('- ' + s['file'] for s in shots) +
                   (('\n以及人類提供的參考圖（不是截圖，是「應該長這樣」的參考）：\n' + '\n'.join('- ref/' + p.name for p in refs)) if refs else '') +
-                  '\n請用 Read 工具逐一開啟每一個檔案（圖片與文字都要看），然後依格式輸出。')
-        # 讀檔權限只開放「自己的隔離資料夾」：Read(./**) 只涵蓋工作資料夾，資料夾外的讀取在 dontAsk 模式下會被拒絕
-        # （只寫 Read 等於允許讀電腦上任何檔案，審查者就有機會讀到專案程式碼）
-        return review_agent('visual', prompt, sandbox, 'Read', ['Read(./**)'], dry, slot)
+                  '\n請用 read_file 工具逐一開啟每一個檔案（圖片與文字都要看），然後依格式輸出。')
+        # 只開放 read_file 工具，並掛 BeforeTool 讀檔守門員把存取範圍鎖死在隔離資料夾內（防止讀到專案程式碼或暫存目錄其他檔案）
+        read_guard = {'allow_dirs': [sandbox], 'hint': '只能讀取隔離資料夾裡的截圖、參考圖與文字檔。', 'action': '讀取'}
+        return review_agent('visual', prompt, sandbox, ['read_file'], ['read_file'], dry, slot, read_guard)
     finally:
         shutil.rmtree(sandbox, ignore_errors=True)
 
@@ -503,10 +530,11 @@ def code_review(diff, task_text, cwd, dry, slot):
     limit = CFG['max_diff_chars']
     cut = ''
     if len(diff) > limit:                      # 太長要截斷時，明確告訴審查者後面還有內容，不要讓它以為已經看完
-        cut = f'\n（注意：diff 太長，以上只顯示前 {limit} 字，後面省略了 {len(diff) - limit} 字。需要的話請用 Read 工具開啟完整檔案。）\n'
+        cut = f'\n（注意：diff 太長，以上只顯示前 {limit} 字，後面省略了 {len(diff) - limit} 字。需要的話請用 read_file 工具開啟完整檔案。）\n'
     prompt = (agent_md('reviewer-code.md') + '\n\n---\n# 本次任務與完成標準\n' + task_text +
               '\n\n# 本輪程式碼差異（diff）\n```diff\n' + diff[:limit] + '\n```\n' + cut)
-    return review_agent('code', prompt, cwd, 'Read,Grep,Glob', ['Read', 'Grep', 'Glob'], dry, slot)
+    ro_tools = ['read_file', 'search_file_content', 'glob', 'list_directory']
+    return review_agent('code', prompt, cwd, ro_tools, ro_tools, dry, slot)
 
 
 # =====================================================================
@@ -622,7 +650,7 @@ def cmd_model(args):
         for f, why in ref_skip:
             log(f'  警告：參考圖 {f} {why}，這一輪略過（最多 {REF_MAX} 張、每張 {REF_MAX_BYTES // 1024 // 1024}MB 以內）')
         ref_text = ('\n\n# 參考圖\n這個資料夾裡有人類提供的參考圖：' + '、'.join(p.name for p in refs) +
-                    '\n請先用 Read 工具逐一開啟來看。參考圖用來對照整體輪廓、比例與配色；跟 spec.md 衝突時以 spec.md 為準。') if refs else ''
+                    '\n請先用 read_file 工具逐一開啟來看。參考圖用來對照整體輪廓、比例與配色；跟 spec.md 衝突時以 spec.md 為準。') if refs else ''
 
         log('模型開發者工作中…')
         prompt = (agent_md('model-dev.md') + f'\n\n---\n# 模型名稱\n{name}\n\n# spec.md（模型規格）\n' + read(d / 'spec.md') +
@@ -636,7 +664,9 @@ def cmd_model(args):
         protected = Protect(lambda: walk_files(ROOT, exclude=[mj]))
         guard = {'allow_files': [mj], 'hint': f'只能改 models/{name}/model.js。'}     # 改其他檔案在改之前就擋下
         try:
-            dev_out = run_agent('dev', prompt, d, 'default', ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(node *)'], CFG['agent_timeout_sec'], dry, 'model_dev', guard)
+            dev_out = run_agent('dev', prompt, d, None,
+                                ['read_file', 'replace', 'write_file', 'glob', 'search_file_content', 'list_directory', 'run_shell_command(node)'],
+                                CFG['agent_timeout_sec'], dry, 'model_dev', guard)
         finally:
             reverted, added = protected.restore()      # 被 Ctrl+C 中斷也要還原
         (ws / 'messages' / f'r{rnd:02d}-dev.md').write_text(dev_out, 'utf-8')
@@ -1033,7 +1063,7 @@ def cmd_run(args):
             guard = {'allow_dirs': [PROJECT], 'deny_files': [shots],          # 改遊戲資料夾以外、或鏡頭清單，在改之前就擋下
                      'hint': f"只能改遊戲資料夾（{CFG['project_dir']}）裡的程式；鏡頭清單 {CFG['shots_spec']} 是驗收標準，不能改。"}
             try:
-                dev_out = run_agent('dev', dev_prompt, PROJECT, 'default', CFG['dev_allowed_tools'], CFG['agent_timeout_sec'], dry, 'game_dev', guard)
+                dev_out = run_agent('dev', dev_prompt, PROJECT, None, CFG['dev_allowed_tools'], CFG['agent_timeout_sec'], dry, 'game_dev', guard)
             finally:
                 reverted, added = protected.restore()  # 被 Ctrl+C 中斷也要還原
             (ws / 'messages' / f'r{rnd:02d}-dev.md').write_text(dev_out, 'utf-8')

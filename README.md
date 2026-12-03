@@ -1,6 +1,6 @@
 # game-dev-flow
 
-兩段式遊戲開發自動流程：模型先在獨立工坊做完、通過客觀檢查與 AI 審查、人工確認發布後，遊戲才能使用。用 Claude Code 無頭模式協調多個 agent。
+兩段式遊戲開發自動流程：模型先在獨立工坊做完、通過客觀檢查與 AI 審查、人工確認發布後，遊戲才能使用。用 Gemini CLI 無頭模式協調多個 agent。
 
 這是一套「怎麼開發遊戲」的流程工具，不是遊戲內容。
 
@@ -41,7 +41,7 @@
 ### 需要
 
 - Node.js、Python（測試環境是 3.10）、Git
-- [Claude Code](https://claude.com/claude-code)（終端機打 `claude --version` 有反應），用你的訂閱登入
+- [Gemini CLI](https://github.com/google-gemini/gemini-cli)（終端機打 `gemini --version` 有反應），已完成 Google 帳號登入或 API 金鑰設定
 - 支援 WebGPU 的顯示卡
 
 ### 安裝
@@ -55,7 +55,7 @@ python -m venv .venv                                          # 建立專案專�
 .venv/Scripts/python.exe -m playwright install chromium       # 下載關卡用的 Chromium
 ```
 
-> 電腦裡如果設了環境變數 `ANTHROPIC_API_KEY`，`claude -p` 會改用它，變成按 API 用量計費。用訂閱就不要設。詳見 [docs/claude-code.md](docs/claude-code.md)。
+> 如果使用 Google 帳號登入額度，電腦裡設了環境變數 `GEMINI_API_KEY` 時，Gemini CLI 可能會改走 API 計費。不想這樣就不要設這個變數。詳見 [docs/gemini-cli.md](docs/gemini-cli.md)。
 
 ### 開始用
 
@@ -106,12 +106,12 @@ git pull
 | [docs/usage.md](docs/usage.md) | 介面與所有指令的用法：做模型、發布、做遊戲、退件、跑測試 |
 | [docs/rules.md](docs/rules.md) | 各角色能看能改什麼、保護機制、停止規則 |
 | [docs/conventions.md](docs/conventions.md) | 資料夾結構、模型與遊戲的約定、鏡頭清單 shots.json 格式 |
-| [docs/claude-code.md](docs/claude-code.md) | 協調器怎麼呼叫 Claude Code、登入與計費、審查結果格式、各角色選模型 |
+| [docs/gemini-cli.md](docs/gemini-cli.md) | 協調器怎麼呼叫 Gemini CLI、登入與計費、審查結果格式、各角色選模型 |
 | [docs/limitations.md](docs/limitations.md) | 已知限制 |
 
 ## 目前狀態
 
-- 還沒用真的 Claude 實跑過；流程邏輯已用假的 claude 測過（`tests/run_tests.py`，139 項）。第一次實跑請先 `--rounds 1`。
+- 還沒用真的 Gemini CLI 實跑過；流程邏輯已用假的 gemini 測過（`tests/run_tests.py`，140 項）。第一次實跑請先 `--rounds 1`。
 - 專案裡沒有範例模型與範例遊戲，要從「新增模型」和你自己的遊戲開始。
 - 審查者是 AI，會漏看；最後一關一定是你親自看、親自玩。
 

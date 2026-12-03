@@ -7,7 +7,7 @@
   "stall_rounds": 2,
   "agent_timeout_sec": 1800,
   "max_diff_chars": 60000,
-  "claude_bin": "claude",
+  "gemini_bin": "gemini",
   "model": null,
   "models": {
     "model_dev": null,
@@ -17,7 +17,6 @@
     "game_visual": null,
     "game_code": null
   },
-  "max_budget_usd_per_call": null,
   "viewport": "1100x700",
   "browser_args": "",
   "headed": false,
@@ -34,15 +33,16 @@
     "code": true
   },
   "dev_allowed_tools": [
-    "Read",
-    "Edit",
-    "Write",
-    "Glob",
-    "Grep",
-    "Bash(npm *)",
-    "Bash(node *)",
-    "Bash(git status*)",
-    "Bash(git diff*)"
+    "read_file",
+    "replace",
+    "write_file",
+    "glob",
+    "search_file_content",
+    "list_directory",
+    "run_shell_command(npm)",
+    "run_shell_command(node)",
+    "run_shell_command(git status)",
+    "run_shell_command(git diff)"
   ],
   "notify_cmd": null,
   "models_dir": "models",

@@ -5,7 +5,7 @@
 
 做法：
   - 在系統暫存區建一份專案副本，裡面放一個極小的假遊戲（有自己的 git）和測試用模型
-  - 用「假的 claude」（tests/fake_claude.py）代替真的 Claude：不呼叫 AI、不消耗訂閱額度
+  - 用「假的 gemini」（tests/fake_gemini.py）代替真的 Gemini：不呼叫 AI、不消耗額度
   - 跑做模型、做遊戲、GUI 的實際流程，逐項印出 PASS／FAIL
   - 不會動到你真正的專案和遊戲。全部通過就刪掉副本；有失敗就保留副本並印出位置，方便查原因
 需要：.venv（含 Playwright 與 Chromium）、node、git、專案根目錄已執行過 npm install
@@ -18,7 +18,7 @@ TMP = Path(tempfile.mkdtemp(prefix='flow-test-'))           # 這次測試的暫
 SB = TMP / 'sb'                                             # 工具副本
 PJ = SB / 'projects' / 't'                                  # 副本裡的測試專案（一個遊戲一個專案）
 PY = str(REAL / '.venv' / 'Scripts' / 'python.exe')
-LOG = TMP / 'fake-log.jsonl'      # 假 claude 的呼叫紀錄；放在副本外面，否則會被「保護檔案」機制當成偷改而還原
+LOG = TMP / 'fake-log.jsonl'      # 假 gemini 的呼叫紀錄；放在副本外面，否則會被「保護檔案」機制當成偷改而還原
 print('測試副本位置：', SB, flush=True)
 results = []
 
@@ -88,10 +88,10 @@ shutil.copy(PJ / 'models' / 'box' / 'model.js', PJ / 'models' / 'refcar' / 'mode
 (PJ / 'models' / 'bigtrack' / 'spec.md').write_text('# 賽道', 'utf-8')
 (PJ / 'models' / 'bigtrack' / 'spec.json').write_text(json.dumps({'name': 'bigtrack', 'checks': {},
     'views': [{'name': '1-top', 'dir': [0, 1, 0], 'up': [0, 0, -1], 'dist': 'fit', 'describe': '賽道'}]}), 'utf-8')
-# 假的 claude
+# 假的 gemini
 fake = SB / 'fake'; fake.mkdir()
-shutil.copy(Path(__file__).resolve().parent / 'fake_claude.py', fake / 'fake_claude.py')
-(fake / 'claude.cmd').write_text(f'@"{PY}" "%~dp0fake_claude.py" %*\r\n', 'mbcs')   # cmd 用系統編碼讀批次檔，路徑有中文要這樣存
+shutil.copy(Path(__file__).resolve().parent / 'fake_gemini.py', fake / 'fake_gemini.py')
+(fake / 'gemini.cmd').write_text(f'@"{PY}" "%~dp0fake_gemini.py" %*\r\n', 'mbcs')   # cmd 用系統編碼讀批次檔，路徑有中文要這樣存
 # 極小的假遊戲（有自己的 git）
 game = PJ / 'game'; game.mkdir()
 (game / 'index.html').write_text('<!doctype html><html><body><canvas></canvas><script>window.__game={ready:true}</script></body></html>', 'utf-8')
@@ -105,7 +105,7 @@ cfg = json.loads(json.dumps(TPL_CFG))
 del cfg['model_viewport']                 # 故意少一項、巢狀的也少一項：要靠範本的預設值補上
 del cfg['models']['model_code']
 cfg.update({'project_dir': 'game', 'build_cmd': 'node build.js', 'entry': 'dist/index.html', 'shots_spec': 'game/shots.json',
-            'claude_bin': str(fake / 'claude.cmd'), 'require_webgpu': False, 'uses_models': [], 'stall_rounds': 2,
+            'gemini_bin': str(fake / 'gemini.cmd'), 'require_webgpu': False, 'uses_models': [], 'stall_rounds': 2,
             'perf': {'target_avg_ms': None, 'target_p95_ms': None}, 'agent_timeout_sec': 120})
 (PJ / 'flow.config.json').write_text(json.dumps(cfg, ensure_ascii=False, indent=2), 'utf-8')
 ENV = dict(os.environ, FAKE_LOG=str(LOG), FAKE_SB=str(PJ), PYTHONIOENCODING='utf-8')     # FAKE_SB：假開發者偷改清單時要改的專案
@@ -160,27 +160,31 @@ t = O.review_text(rv('CHANGES_REQUESTED', [{'severity': '低', 'where': '2-side'
 check('#11 模型工坊的缺陷沒寫 target → 不加 [遊戲] 標籤', '1. [低] 2-side：稍暗' in t, t)
 
 
-# #12 改檔守門員（gates/guard.py）：直接餵它 Claude Code 會傳的 JSON
-def guard(rules, tool_input, tool='Write', raw=None, cwd=PJ / 'models' / 'box'):
+# #12 檔案存取守門員（gates/guard.py）：直接餵它 Gemini CLI BeforeTool 會傳的 JSON
+def guard(rules, tool_input, tool='write_file', raw=None, cwd=PJ / 'models' / 'box'):
     env = {k: v for k, v in ENV.items() if k != 'FLOW_GUARD_RULES'}
     if rules is not None:
         env['FLOW_GUARD_RULES'] = json.dumps(rules)
     data = raw if raw is not None else json.dumps({'tool_name': tool, 'tool_input': tool_input, 'cwd': str(cwd)})
     r = subprocess.run([PY, str(SB / 'gates' / 'guard.py')], input=data.encode('utf-8'), capture_output=True, env=env, timeout=60)
-    return r.returncode, r.stderr.decode('utf-8', 'replace')
+    return r.returncode, r.stderr.decode('utf-8', 'replace'), r.stdout.decode('utf-8', 'replace').strip()
 
 
 mrule = {'allow_files': [str(PJ / 'models' / 'box' / 'model.js')], 'hint': '只能改 model.js。'}
-check('#12 模型開發者：改 model.js → 放行', guard(mrule, {'file_path': str(PJ / 'models' / 'box' / 'model.js')})[0] == 0)
+rc_, _, out_ = guard(mrule, {'file_path': str(PJ / 'models' / 'box' / 'model.js')})
+check('#12 模型開發者：改 model.js → 放行並輸出 {}', rc_ == 0 and out_ == '{}', (rc_, out_))
 check('#12 模型開發者：相對路徑 model.js → 放行', guard(mrule, {'file_path': 'model.js'})[0] == 0)
-rc_, err_ = guard(mrule, {'file_path': str(PJ / 'models' / 'box' / 'spec.md')}, tool='Edit')
+rc_, err_, _ = guard(mrule, {'file_path': str(PJ / 'models' / 'box' / 'spec.md')}, tool='replace')
 check('#12 模型開發者：改 spec.md → 擋下，並告訴它能改什麼', rc_ == 2 and '只能改 model.js' in err_, (rc_, err_))
 check('#12 模型開發者：用 ../ 繞路改 spec.json → 擋下', guard(mrule, {'file_path': '../box/../box/spec.json'})[0] == 2)
 grule = {'allow_dirs': [str(PJ / 'game')], 'deny_files': [str(PJ / 'game' / 'shots.json')], 'hint': '只能改遊戲資料夾。'}
 check('#12 遊戲開發者：改遊戲資料夾裡的新檔案 → 放行', guard(grule, {'file_path': str(PJ / 'game' / 'src' / 'new.js')})[0] == 0)
 check('#12 遊戲開發者：改鏡頭清單 → 擋下', guard(grule, {'file_path': str(PJ / 'game' / 'shots.json')})[0] == 2)
 check('#12 遊戲開發者：改驗收清單 → 擋下', guard(grule, {'file_path': str(PJ / 'checks' / 'visual-checklist.md')})[0] == 2)
-check('#12 遊戲開發者：NotebookEdit 也會檢查', guard(grule, {'notebook_path': str(PJ / 'checks' / 'x.ipynb')}, tool='NotebookEdit')[0] == 2)
+vrule = {'allow_dirs': [str(PJ / 'models' / 'box')], 'hint': '只能讀取隔離資料夾。', 'action': '讀取'}
+check('#12 視覺審查者：讀隔離資料夾內的截圖 → 放行', guard(vrule, {'file_path': '1-iso.png'}, tool='read_file')[0] == 0)
+rc_, err_, _ = guard(vrule, {'file_path': str(PJ / 'game' / 'index.html')}, tool='read_file')
+check('#12 視覺審查者：越界讀遊戲程式 → 擋下', rc_ == 2 and '不能讀取' in err_, (rc_, err_))
 check('#12 沒有規則 → 擋下（拿不準就不放行）', guard(None, {'file_path': str(PJ / 'game' / 'a.js')})[0] == 2)
 check('#12 讀不懂輸入 → 擋下', guard(grule, None, raw='不是 JSON')[0] == 2)
 
@@ -192,7 +196,7 @@ check('#14 第一次執行：從 templates/ 建立你的檔案，內容跟範本
 check('#14 已經存在的檔案不會被範本覆蓋', O.ensure_user_files(PJ) == [] and (PJ / 'TASK.md').read_text('utf-8') == '# 我的任務')
 shutil.copyfile(SB / 'templates' / 'TASK.md', PJ / 'TASK.md')
 check('#14 設定少了某項 → 用範本的預設值補上（含巢狀項目）',
-      O.CFG['model_viewport'] == TPL_CFG['model_viewport'] and 'model_code' in O.CFG['models'] and O.CFG['claude_bin'] == cfg['claude_bin'], O.CFG)
+      O.CFG['model_viewport'] == TPL_CFG['model_viewport'] and 'model_code' in O.CFG['models'] and O.CFG['gemini_bin'] == cfg['gemini_bin'], O.CFG)
 check('#14 設定合併：你的值蓋過預設值，dict 逐層合併',
       O.merge_config({'a': 1, 'm': {'x': 1, 'y': 2}, 'l': [1]}, {'m': {'y': 3}, 'b': 2, 'l': []}) == {'a': 1, 'm': {'x': 1, 'y': 3}, 'b': 2, 'l': []})
 (PJ / 'agents.local').mkdir()
@@ -260,24 +264,27 @@ g('checkout', '--', 'index.html')
 # 低嚴重度的 [模型:axe] 不退件；第 2 輪沒改動 → 沿用結果、判定卡住
 LOG.unlink(missing_ok=True)
 main_before = g('rev-parse', 'main')
-guard_tmp = lambda: set(Path(tempfile.gettempdir()).glob('flow-guard-*.json'))
+guard_tmp = lambda: set(Path(tempfile.gettempdir()).glob('flow-gemini-*.json'))
 guard_tmp_before = guard_tmp()
 rc, out = orch('run', '--rounds', '4', scenario='game_low')
 st, ws = last_game_status()
 check('#2 低嚴重度與其他段落的 [模型:…] 不會退件', st['state'] != 'blocked_on_model' and st['history'][0]['model_defects'] == [], st)
 check('#8 第 2 輪沒改動 → 沿用上一輪結果', len(st['history']) >= 2 and st['history'][1].get('skipped'), st['history'])
 calls = [json.loads(l) for l in LOG.read_text('utf-8').splitlines()]
-check('#8 沒改動的那一輪沒有呼叫審查者', sum(1 for c in calls if c['mode'] != 'acceptEdits') == 2, calls)
+check('#8 沒改動的那一輪沒有呼叫審查者', sum(1 for c in calls if c['mode'] != 'auto_edit') == 2, calls)
 check('#7 判定卡住並寫明原因', st['state'] == 'stalled' and '沒有任何改動' in st.get('stall_reason', ''), st)
-check('#6 視覺審查者的讀檔權限是 Read(./**)', any(c['tools'] == 'Read' and c['allowed'] == ['Read(./**)'] for c in calls), calls)
-devc = [c for c in calls if c['mode'] == 'acceptEdits']
-revc = [c for c in calls if c['mode'] != 'acceptEdits']
+visc = [c for c in calls if c['core_tools'] == ['read_file']]
+codec = [c for c in calls if c['mode'] != 'auto_edit' and c['core_tools'] != ['read_file']]
+check('#6 視覺審查者僅開放 read_file 並掛上隔離資料夾的讀檔守門員',
+      visc and all(c['allowed'] == ['read_file'] and c['enable_hooks'] and c['hook_matcher'] == 'read_file' and 'guard.py' in (c['hook'] or '')
+                   and Path(json.loads(c['rules'])['allow_dirs'][0]).resolve() == Path(c['cwd']).resolve() for c in visc), calls)
+devc = [c for c in calls if c['mode'] == 'auto_edit']
 grules = [json.loads(c['rules']) for c in devc if c['rules']]
 check('#12 遊戲開發者有掛改檔守門員：可改遊戲資料夾、鏡頭清單不能改',
-      devc and len(grules) == len(devc) and all('guard.py' in (c['hook'] or '') for c in devc) and
+      devc and len(grules) == len(devc) and all(c['enable_hooks'] and c['hook_matcher'] == 'write_file|replace' and 'guard.py' in (c['hook'] or '') for c in devc) and
       all(Path(r['allow_dirs'][0]).resolve() == (PJ / 'game').resolve() and Path(r['deny_files'][0]).resolve() == (game / 'shots.json').resolve() for r in grules), devc)
-check('#12 審查者沒有掛守門員', revc and all(c['hook'] is None and c['rules'] is None for c in revc), revc)
-check('#12 暫存的 --settings 設定檔用完就刪掉', guard_tmp() == guard_tmp_before, guard_tmp() - guard_tmp_before)
+check('#12 程式審查者僅唯讀工具、沒有掛守門員', codec and all(c['hook'] is None and c['rules'] is None and set(c['core_tools'] or ()) == {'read_file', 'search_file_content', 'glob', 'list_directory'} for c in codec), codec)
+check('#12 暫存的 GEMINI_CLI_SYSTEM_SETTINGS_PATH 設定檔用完就刪掉', guard_tmp() == guard_tmp_before, guard_tmp() - guard_tmp_before)
 check('#3 結束後切回 main', g('rev-parse', '--abbrev-ref', 'HEAD') == 'main', g('rev-parse', '--abbrev-ref', 'HEAD'))
 check('#3 main 沒有被動到', g('rev-parse', 'main') == main_before)
 check('#3 AI 的修改在 auto 分支', 'round 1' in g('log', '--oneline', st['branch']) and '<!-- round 1 -->' in g('show', st['branch'] + ':index.html'))
@@ -294,12 +301,12 @@ check('#3 第二次的新分支從 main 開出來', g('merge-base', st2['branch'
 LOG.unlink(missing_ok=True)
 rc, out = orch('run', '--rounds', '1', scenario='game_badfmt')
 st6, _ = last_game_status()
-vis = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['tools'] == 'Read']
+vis = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['core_tools'] == ['read_file']]
 check('#11 審查者格式寫錯 → 重叫一次，第二次寫對就照常通過', st6['state'] == 'approved' and len(vis) == 2 and vis[1]['retry'], (st6, vis))
 LOG.unlink(missing_ok=True)
 rc, out = orch('run', '--rounds', '1', scenario='game_badfmt_always')
 st7, ws7 = last_game_status()
-vis = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['tools'] == 'Read']
+vis = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['core_tools'] == ['read_file']]
 fb7 = (ws7 / 'messages' / 'r01-feedback.md').read_text('utf-8')
 check('#11 重叫後還是寫錯 → 判沒通過（只重叫一次）', st7['history'][0]['visual'] == 'NO_VERDICT' and not st7['history'][0]['approved'] and len(vis) == 2, (st7, vis))
 check('#11 回饋裡寫明審查者格式不對', '審查者的輸出格式不對' in fb7, fb7[-400:])
@@ -363,7 +370,7 @@ check('#18 改回來之前的版本另存一份（萬一是你停止後自己改
 check('#18 用完的快照會刪掉，快照本身不算受保護的檔案', not (SB / 'projects' / '.protect' / 'snapshot').exists()
       and not any('.protect' in str(p) for p in O.walk_files(O.ROOT)))
 
-# 做模型（不乾跑，用假的 claude）：模型開發者的守門規則只准改這個模型的 model.js
+# 做模型（不乾跑，用假的 gemini）：模型開發者的守門規則只准改這個模型的 model.js
 LOG.unlink(missing_ok=True)
 rc, out = orch('model', 'box', '--rounds', '1')
 calls = [json.loads(l) for l in LOG.read_text('utf-8').splitlines()]
@@ -383,9 +390,9 @@ check('#19 最近一次是乾跑通過 → 不能發布', rc != 0 and 'dry-run' 
 LOG.unlink(missing_ok=True)
 rc, out = orch('model', 'refcar', '--rounds', '1')
 calls = [json.loads(l) for l in LOG.read_text('utf-8').splitlines()]
-devc = [c for c in calls if c['mode'] == 'acceptEdits']
-visc = [c for c in calls if c['tools'] == 'Read']
-check('#13 有參考圖 → 開發者的提示詞列出 ref.png 並要它用 Read 看', devc and REF_SECTION + 'ref.png' in devc[0]['prompt'], out[-800:])
+devc = [c for c in calls if c['mode'] == 'auto_edit']
+visc = [c for c in calls if c['core_tools'] == ['read_file']]
+check('#13 有參考圖 → 開發者的提示詞列出 ref.png 並要它用 read_file 看', devc and REF_SECTION + 'ref.png' in devc[0]['prompt'], out[-800:])
 check('#16 開發者的提示詞給了能直接執行的建置指令（完整路徑）',
       devc and '# 自己檢查用的建置指令' in devc[0]['prompt'] and str(SB / 'lab' / 'build_lab.mjs') + '" .' in devc[0]['prompt'], devc[0]['prompt'][-900:] if devc else '')
 check('#13 參考圖放進審查者隔離資料夾的 ref/，截圖照常在', visc and 'ref/ref.png' in visc[0]['files'] and '1-iso.png' in visc[0]['files'], visc[0]['files'] if visc else out[-800:])
@@ -435,7 +442,7 @@ LOG.unlink(missing_ok=True)
 rc, out = orch('model', 'bigtrack', '--rounds', '1')
 bres = json.loads((sorted((PJ / 'workspace').glob('model-bigtrack-*'))[-1] / 'shots' / 'r01' / 'gate-result.json').read_text('utf-8'))
 check('#15 大模型：地板改成每格 10 公尺', bres['stats'] and bres['stats'].get('grid_cell') == 10, bres)
-visc = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['tools'] == 'Read']
+visc = [c for c in (json.loads(l) for l in LOG.read_text('utf-8').splitlines()) if c['core_tools'] == ['read_file']]
 check('#15 大模型：審查者被告知每格 10 公尺', visc and '地板方格每格 10 公尺' in (visc[0]['shots_md'] or ''), visc[0]['shots_md'] if visc else out[-600:])
 def non_bg_ratio(png):
     """截圖裡「跟背景色明顯不同」的像素比例（用瀏覽器解 PNG，不另外裝影像套件）"""

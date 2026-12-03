@@ -3,6 +3,6 @@ node_modules/
 dist/
 .DS_Store
 .venv/
-.claude-tmp/
+.gemini-tmp/
 # 你的專案（每個遊戲一個資料夾：設定、任務、清單、模型、遊戲程式、執行紀錄），更新工具不會動到
 projects/

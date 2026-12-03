@@ -344,7 +344,7 @@ try { const t = localStorage.getItem('gdf-theme'); if (t === 'light' || t === 'd
 
 <script>
 const TOKEN = '__TOKEN__';
-const CLAUDE_MODELS = ['claude-fable-5-2', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5'];
+const GEMINI_MODELS = ['gemini-2.5-pro', 'gemini-2.5-flash', 'gemini-3-pro-preview', 'gemini-3-flash-preview'];
 let OV = null, CUR_MODEL = null, CUR_RUN = null;
 
 // ---------- 小工具 ----------
@@ -481,7 +481,7 @@ function nextSteps(o) {
   const e = o.env;
   if (!e.venv || !e.playwright) s.push(['bad', '介面不是用專案的 .venv 啟動，自動截圖會失敗。請關掉這個視窗，改用專案根目錄的 gui.bat 開啟。']);
   if (!e.node_modules) s.push(['bad', '還沒安裝 npm 套件：在專案根目錄執行 npm install。']);
-  if (!e.claude) s.push(['warn', '找不到 claude 指令：真的跑 AI 需要先安裝 Claude Code（乾跑不需要）。']);
+  if (!e.gemini) s.push(['warn', '找不到 gemini 指令：真的跑 AI 需要先安裝 Gemini CLI（乾跑不需要）。']);
   for (const m of o.models.filter(m => m.in_uses)) {
     if (m.todo.length) s.push(['warn', `模型 <b>${esc(m.name)}</b> 的 ${m.todo.join('、')} 還有【】沒填 → 到「① 模型工坊」填寫。`]);
     else if (m.reopen) s.push(['warn', `模型 <b>${esc(m.name)}</b> 被遊戲階段退件 → 到「① 模型工坊」重做。`]);
@@ -498,7 +498,7 @@ function nextSteps(o) {
 }
 function envBadges(e) {
   const b = (ok, t) => `<span class="tag ${ok ? 'ok' : 'bad'}" title="${ok ? '正常' : '有問題'}">${t}</span> `;
-  return b(e.venv && e.playwright, 'Python 環境') + b(e.node_modules, 'npm 套件') + b(e.claude, 'Claude Code');
+  return b(e.venv && e.playwright, 'Python 環境') + b(e.node_modules, 'npm 套件') + b(e.gemini, 'Gemini CLI');
 }
 // 總覽上方的流程進度：模型工坊 → 人工確認發布 → 遊戲整合（只算遊戲用到的模型）
 function flowStrip(o) {
@@ -612,7 +612,7 @@ function renderModelHead() {
 }
 async function runModel() {
   const dry = $('m-dry').checked;
-  if (!dry && !confirm(`要真的呼叫 Claude 做模型 ${CUR_MODEL} 嗎？每一輪約呼叫 2 次，會花用量。`)) return;
+  if (!dry && !confirm(`要真的呼叫 Gemini 做模型 ${CUR_MODEL} 嗎？每一輪約呼叫 2 次，會消耗額度。`)) return;
   await cmd({cmd: 'model', name: CUR_MODEL, rounds: $('m-rounds').value, dry});
 }
 async function openLab() {
@@ -649,7 +649,7 @@ async function newModel() {
 // ---------- 遊戲整合 ----------
 async function runGame() {
   const dry = $('g-dry').checked;
-  if (!dry && !confirm('要真的呼叫 Claude 做遊戲嗎？AI 會在新分支 auto/<時間> 上修改你的遊戲程式。每一輪約呼叫 3 次，會消耗訂閱用量。')) return;
+  if (!dry && !confirm('要真的呼叫 Gemini 做遊戲嗎？AI 會在新分支 auto/<時間> 上修改你的遊戲程式。每一輪約呼叫 3 次，會消耗額度。')) return;
   await cmd({cmd: 'run', rounds: $('g-rounds').value, dry});
 }
 async function buildGameEditor() {
@@ -737,10 +737,9 @@ function zoom(src) { $('zoom-img').src = src; $('zoom').showModal(); }
 const SLOTS = [['model_dev', '模型開發者'], ['model_visual', '模型視覺審查者'], ['model_code', '模型程式審查者'],
   ['game_dev', '遊戲開發者'], ['game_visual', '遊戲視覺審查者'], ['game_code', '遊戲程式審查者']];
 const FIELDS = [
-  ['#', 'AI 模型（留空＝沿用上一層：角色 → 全部 → Claude Code 預設）'],
+  ['#', 'AI 模型（留空＝沿用上一層：角色 → 全部 → Gemini CLI 預設）'],
   ['model', '全部角色（預設）', 'model', '角色沒有單獨設定時用這個'],
   ...SLOTS.map(([k, l]) => ['models.' + k, l, 'model']),
-  ['max_budget_usd_per_call', '單次呼叫花費上限（美元）', 'num', '留空＝不限制'],
   ['#', '輪數與停止條件'],
   ['model_max_rounds', '模型最多幾輪', 'num'], ['max_rounds', '遊戲最多幾輪', 'num'],
   ['stall_rounds', '連續幾輪回饋相同就判定卡住', 'num'], ['agent_timeout_sec', '每次 AI 呼叫的逾時（秒）', 'num'],
@@ -766,7 +765,7 @@ const setp = (o, p, v) => { const ks = p.split('.'); let a = o; ks.slice(0, -1).
 async function loadSettings() {
   CFG = await api('/api/config');
   if (!OV) await loadOverview();
-  let h = `<datalist id="dl-models">${CLAUDE_MODELS.map(m => `<option value="${m}">`).join('')}</datalist>`;
+  let h = `<datalist id="dl-models">${GEMINI_MODELS.map(m => `<option value="${m}">`).join('')}</datalist>`;
   FIELDS.forEach(([p, label, type, note], i) => {
     if (p === '#') { h += `<div class="h">${esc(label)}</div>`; return; }
     const v = getp(CFG, p), id = 'f' + i;

@@ -14,12 +14,12 @@ game-dev-flow/                  ← 工具本身
 ├── gui/                        ← 圖形化介面（server.py 本機伺服器、index.html 網頁）
 ├── package.json                ← 模型檢視器需要 three 與 esbuild（根目錄 npm install）
 ├── requirements.txt            ← Python 套件（playwright）
-├── tests/                      ← 工具本身的自動測試（run_tests.py、假的 claude：fake_claude.py）
+├── tests/                      ← 工具本身的自動測試（run_tests.py、假的 gemini：fake_gemini.py）
 ├── lab/                        ← 模型檢視器（WebGPU；lab.js、lab.template.html、build_lab.mjs）
 ├── gates/
 │   ├── model_gate.py           ← 模型關卡（幾何檢查＋多角度截圖）
 │   ├── browser_gate.py         ← 遊戲關卡（抓錯誤／截圖／幀時間）
-│   └── guard.py                ← 改檔守門員（hook）：AI 開發者改不該改的檔案時，在改之前就擋下
+│   └── guard.py                ← 檔案存取守門員（BeforeTool hook）：攔截開發者改不該改的檔案，與視覺審查者越界讀檔
 ├── agents/                     ← 各 agent 的指令（工具內建，隨更新換新；介面上只能看）
 │   ├── model-dev.md、reviewer-model-visual.md      ← 模型工坊用
 │   └── dev.md、reviewer-visual.md、reviewer-code.md ← 遊戲整合用
